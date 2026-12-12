@@ -164,6 +164,10 @@ Count accuracy has not been measured against labelled data.
 
 ## Screenshots
 
+Fan app answering questions from live zone data (from the demo video):
+
+![Demo: fan questions and answers](docs/screenshots/demo.gif)
+
 | Medical emergency: safety override in the decision log | Evacuation alert on the fan app |
 |---|---|
 | ![Medical emergency](docs/screenshots/medical-emergency.jpg) | ![Evacuation alert](docs/screenshots/evacuation-alert.jpg) |
