@@ -1,82 +1,123 @@
 # CrowdFlow
 
-Real-time AI crowd management and stadium optimization system. Built for the Sports Innovation Hackathon — Riyadh 2026.
+A prototype for stadium crowd management, built for the Sports Innovation
+Hackathon, Riyadh 2026. It placed in the **top 200 of about 1,500 entries**.
 
-CrowdFlow uses computer vision to monitor live camera feeds across stadium zones, estimates crowd density in real time, and deploys autonomous AI agents that make safety, crowd flow, and revenue decisions — all surfaced through a live operations dashboard and a bilingual fan-facing web app.
+CrowdFlow estimates how many people are in each stadium zone from video. Three
+rule-based agents then propose safety, crowd-flow and concession actions, and an
+orchestrator approves or denies each one. The results appear on an operations
+dashboard and in a bilingual (Arabic/English) fan web app.
 
-![CrowdFlow Dashboard](docs/dashboard-screenshot.png)
+![Operations dashboard and fan app](docs/screenshots/dashboard-and-fan-app.jpg)
+
+## The problem
+
+At a big match, staff can't watch every camera at once. Crowds build up at
+gates, concourses and food areas, and a dangerous crush or a slow exit can form
+in minutes. Fans, meanwhile, don't know which gate, food stand or toilet is
+least crowded.
+
+## How it works
+
+1. **Vision.** Zones get their counts from recorded video clips, or from a
+   crowd simulator when there is no clip. The pipeline counts people with
+   YOLOv8n and switches to MOG2 background subtraction for dense crowds
+   (100 or more people). Gate zones count people
+   in and out with ByteTrack tripwires, and Farneback optical flow gives crowd
+   direction and speed.
+2. **Messaging.** Smoothed zone counts are published on Redis Pub/Sub.
+3. **Agents.** Three rule-based agents read the zone data and propose actions.
+4. **Orchestrator.** Every 2 seconds it resolves the proposals in a fixed
+   priority order and approves or denies each one.
+5. **Output.** FastAPI streams zone data and decisions over WebSockets to the
+   operations dashboard and the fan web app.
+
+The demo uses **recorded video clips** and a **crowd simulator**, not live
+stadium cameras. The agents use **thresholds and rules, not an LLM**.
 
 ## Architecture
 
+```mermaid
+flowchart LR
+    V["Recorded video clips"] --> P["Vision pipeline<br/>YOLOv8n or MOG2, ByteTrack, optical flow"]
+    P --> R["Redis Pub/Sub<br/>zone updates"]
+    SIM["Crowd simulator"] --> R
+    R --> S["Safety agent"]
+    R --> F["Crowd Flow agent"]
+    R --> C["Concession agent"]
+    S --> O["Orchestrator<br/>priority and conflict rules, every 2 s"]
+    F --> O
+    C --> O
+    O --> A["FastAPI + WebSockets"]
+    R --> A
+    A --> D["Operations dashboard"]
+    A --> W["Fan web app (AR/EN)"]
 ```
-Camera Feeds ──► VisionPipeline ──► Redis Pub/Sub ──► AI Agents ──► Dashboard
-                  (YOLOv8 +                           │               │
-                   Dense Est. +                        ▼               ▼
-                   Gate Counters)                  Agent Actions   Fan Web App
-```
 
-**Vision Pipeline** — Dual-mode detection per zone:
-- **YOLO mode** (`cv_yolo`): YOLOv8n object detection for low-to-moderate density
-- **Dense mode** (`cv_dense`): MOG2 background subtraction + contour analysis for high-density crowds
-- **Gate counters**: ByteTrack tripwire-based IN/OUT counting at entry/exit zones
-- **Optical flow**: Farneback flow analysis for crowd direction and speed
-- **Cross-calibration**: Automatic factor alignment between YOLO and dense estimators
+### The agents
 
-**AI Agents** — Three autonomous agents with priority hierarchy:
-1. **Safety Agent** (highest priority) — Monitors density thresholds across three escalation tiers (warning → standstill → crush risk), triggers emergency alerts and evacuation protocols
-2. **Crowd Flow Agent** — Manages traffic redistribution, gate balancing, and rerouting when zones become congested
-3. **Concession Agent** — Dynamic pricing, flash deals, and targeted promotions based on zone occupancy and match events
+| Agent | What it does |
+|---|---|
+| **Safety** (highest priority) | Raises alerts at three density levels (warning, standstill, crush risk), plus emergency, evacuation and medical alerts |
+| **Crowd Flow** | Suggests rerouting and balances load across gates |
+| **Concession** | Changes prices and offers flash deals based on zone occupancy and match events |
 
-**Backend** — FastAPI server with WebSocket streaming and REST API for zone data, fan Q&A (Arabic/English), and demo scenario triggers.
+Rules the orchestrator applies:
 
-## Tech Stack
+- Priority is always Safety, then Crowd Flow, then Concession.
+- No price increase or flash deal in a zone at standstill or worse.
+- No rerouting into a zone that is already slow or worse.
+- A medical emergency overrides everything else.
+- At most one action per zone every 8 seconds, plus a cooldown per action type,
+  and no repeat of an action that is still active.
+
+### The fan web app
+
+Fans get live zone status and can ask questions about food, toilets, crowds,
+halftime, the end of the match, directions and safety, in Arabic or English.
+Answers come from keyword matching against the current zone data.
+
+## Stack
 
 | Layer | Technology |
-|-------|-----------|
-| Vision | YOLOv8, OpenCV, ByteTrack, Farneback Optical Flow |
+|---|---|
+| Vision | YOLOv8n (Ultralytics), OpenCV MOG2, ByteTrack, Farneback optical flow |
 | Backend | FastAPI, Uvicorn, WebSockets |
 | Messaging | Redis Pub/Sub |
-| Data | Pydantic schemas, EMA smoothing, staleness monitoring |
-| Frontend | Vanilla HTML/JS, WebSocket clients |
+| Data | Pydantic schemas, EMA smoothing, stale-feed monitor |
+| Frontend | Plain HTML and JavaScript |
 | Language | Python 3.9+ |
 
-## Quick Start
+## How to run
 
 ### Prerequisites
 
 - Python 3.9+
-- Redis server
-- Video files placed in `data/videos/` (see `config/zones.json` for expected filenames)
-- YOLOv8n weights (`yolov8n.pt` in project root — downloaded automatically by `ultralytics` on first run)
+- Redis (a `docker-compose.yml` is included)
+- Video clips: `run_demo.py` reads the files named by `video_source` in
+  `config/zones.json` (under `feeds/`). They are not in the repo;
+  [data/videos/README.md](data/videos/README.md) lists free sources of crowd
+  footage.
+- YOLOv8n weights (`ultralytics` downloads `yolov8n.pt` on first run)
 
 ### Setup
 
 ```bash
-# Clone the repo
 git clone https://github.com/AliAA1444/CrowdFlow-Hackathon.git
 cd CrowdFlow-Hackathon
 
-# Create virtual environment
 python3 -m venv .venv
 source .venv/bin/activate
-
-# Install dependencies
 pip install -r requirements.txt
 
-# Start Redis
-docker compose up -d
-# or: redis-server --daemonize yes
+docker compose up -d          # or: redis-server --daemonize yes
 
-# Run the demo
 python run_demo.py
 ```
 
-### Demo Options
-
 ```bash
-python run_demo.py                    # Standard run
-python run_demo.py --loop             # Loop videos 5x via ffmpeg for extended demos
-python run_demo.py --no-calibration   # Freeze cross-calibration at manual baselines
+python run_demo.py --loop             # loop the videos 5x (needs ffmpeg)
+python run_demo.py --no-calibration   # keep the manual YOLO/dense calibration
 ```
 
 ### Endpoints
@@ -89,15 +130,13 @@ python run_demo.py --no-calibration   # Freeze cross-calibration at manual basel
 | `http://localhost:8000/api/zones` | Zone data (JSON) |
 | `http://localhost:8000/api/health` | Health check |
 
-### Demo Scenarios
-
-Trigger scenarios via the dashboard or API:
+### Demo scenarios
 
 ```bash
-# Halftime rush simulation
+# Halftime rush
 curl -X POST http://localhost:8000/api/demo/trigger-halftime
 
-# Emergency density spike
+# Density spike at one zone
 curl -X POST "http://localhost:8000/api/demo/trigger-emergency?zone_id=zone_north_gate&density=6.2"
 
 # End-of-match exit surge
@@ -108,42 +147,63 @@ curl -X POST http://localhost:8000/api/demo/trigger-medical \
   -H "Content-Type: application/json" \
   -d '{"zone_id": "zone_north_concourse", "reason": "Fan collapse near Section 12"}'
 
-# Reset all scenarios
+# Reset
 curl -X POST http://localhost:8000/api/demo/reset
 ```
 
-## Project Structure
+## Results
+
+- Top 200 of about 1,500 entries at the Sports Innovation Hackathon, Riyadh 2026.
+- 10 zones on the stadium map, 3 agents and 1 orchestrator on a 2-second
+  cycle.
+- Heavy inference runs on at most 3 zones at a time.
+- 66 tests cover the vision and core code (calibration, pipeline, gate counter,
+  smoothing, optical flow).
+
+Count accuracy has not been measured against labelled data.
+
+## Screenshots
+
+| Medical emergency: safety override in the decision log | Evacuation alert on the fan app |
+|---|---|
+| ![Medical emergency](docs/screenshots/medical-emergency.jpg) | ![Evacuation alert](docs/screenshots/evacuation-alert.jpg) |
+
+## Roadmap
+
+- Connect real camera feeds instead of recorded clips.
+- Add a step where staff acknowledge or dispatch an action.
+- Measure people-count accuracy against labelled footage.
+- Add tests for the agents and the orchestrator.
+
+## Project structure
 
 ```
-├── agents/                 # Autonomous AI agents
-│   ├── base_agent.py       # Abstract base with Redis pub/sub lifecycle
-│   ├── safety_agent.py     # Density monitoring and emergency escalation
-│   ├── crowd_flow_agent.py # Traffic redistribution and gate balancing
-│   ├── concession_agent.py # Dynamic pricing and fan promotions
-│   ├── agent_runner.py     # Centralized agent evaluation loop
-│   └── cooldown_manager.py # Per-zone action cooldown tracking
+├── agents/                 # Rule-based agents
+│   ├── base_agent.py       # Base class with Redis pub/sub lifecycle
+│   ├── safety_agent.py     # Density levels and emergency escalation
+│   ├── crowd_flow_agent.py # Rerouting and gate balancing
+│   ├── concession_agent.py # Pricing and fan offers
+│   ├── orchestrator.py     # Priority and conflict resolution
+│   ├── agent_runner.py     # Agent evaluation loop
+│   └── cooldown_manager.py # Per-zone and per-action cooldowns
 ├── vision/                 # Computer vision pipeline
-│   ├── pipeline.py         # Dual-mode YOLO/dense orchestrator
+│   ├── pipeline.py         # YOLO/dense switching per zone
 │   ├── density_estimator.py# MOG2 background subtraction estimator
 │   ├── gate_counter.py     # ByteTrack tripwire IN/OUT counter
-│   ├── flow_analyzer.py    # Farneback optical flow analysis
+│   ├── flow_analyzer.py    # Farneback optical flow
 │   └── cross_calibrator.py # YOLO ↔ dense count calibration
 ├── core/                   # Shared infrastructure
 │   ├── schemas.py          # Pydantic ZoneUpdate model
-│   ├── smoothing.py        # EMA smoothing engine
+│   ├── smoothing.py        # EMA smoothing
 │   ├── redis_publisher.py  # Zone data publisher
-│   ├── staleness.py        # Feed watchdog monitor
+│   ├── staleness.py        # Stale-feed monitor
 │   └── zone_state_cache.py # In-memory zone state cache
-├── backend/                # FastAPI server
-│   └── main.py             # WebSocket + REST endpoints
-├── dashboard/              # Operations dashboard (HTML/JS)
-│   └── index.html
-├── fan-webapp/             # Fan-facing app (Arabic/English)
-│   └── index.html
-├── config/                 # Zone and camera configuration
-│   └── zones.json
-├── config.py               # Centralized settings and thresholds
-├── run_demo.py             # Single-command demo launcher
+├── backend/main.py         # FastAPI: WebSocket + REST endpoints
+├── dashboard/index.html    # Operations dashboard
+├── fan-webapp/index.html   # Fan web app (Arabic/English)
+├── config/zones.json       # Zone and video configuration
+├── config.py               # Settings and thresholds
+├── run_demo.py             # One-command demo launcher
 ├── docker-compose.yml      # Redis service
 └── requirements.txt
 ```
